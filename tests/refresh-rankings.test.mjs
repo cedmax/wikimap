@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { dateWindow, median, progressLine, rank, summarize } from "../scripts/refresh-rankings.mjs"
+import { dateWindow, median, priorityPlan, progressLine, rank, summarize } from "../scripts/refresh-rankings.mjs"
 
 test("median resists spikes and handles even windows", () => {
   assert.equal(median([1, 3, 1000]), 3)
@@ -53,4 +53,22 @@ test("progress includes cached scores but estimates from new requests", () => {
 test("progress handles startup and complete caches", () => {
   assert.match(progressLine({ done: 50, total: 100, requested: 0, elapsed: 0 }), /ETA estimating/)
   assert.match(progressLine({ done: 100, total: 100, requested: 0, elapsed: 0 }), /ETA 00:00:00/)
+})
+
+test("priority pass covers each place and deduplicates across modes", () => {
+  const list = (name, people) => ({ name, people })
+  const result = (name, people) => ({ name, people: people.map((page) => ({ page })) })
+  const modes = {
+    related: new Map([["Roma.json", list("Roma", ["C", "A", "B"])]]),
+    born: new Map([["Torino.json", list("Torino", ["A", "D", "E"])]]),
+  }
+  const historical = {
+    related: new Map([["Roma.json", result("Roma", ["B", "A", "C"])]]),
+    born: new Map([["Torino.json", result("Torino", ["D", "A", "E"])]]),
+  }
+  const { priority, shortlists } = priorityPlan(modes, historical, 2)
+  assert.deepEqual(priority, ["B", "D", "A"])
+  assert.deepEqual(shortlists.related.get("Roma.json"), ["B", "A"])
+  assert.deepEqual(shortlists.born.get("Torino.json"), ["D", "A"])
+  assert.throws(() => priorityPlan(modes, { ...historical, born: new Map() }, 2))
 })
