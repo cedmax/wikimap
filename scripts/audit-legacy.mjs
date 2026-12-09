@@ -23,7 +23,7 @@ export async function readFolder(directory) {
 export function coordinates(feature) {
   const point = feature?.geometry?.coordinates
   return feature?.type === "Feature" &&
-    feature.geometry.type === "Point" &&
+    feature.geometry?.type === "Point" &&
     Array.isArray(point) &&
     point.length === 2 &&
     point.every(Number.isFinite) &&
