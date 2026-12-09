@@ -1,6 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { dateWindow, median, rank, summarize } from "../scripts/refresh-rankings.mjs"
+import { dateWindow, median, progressLine, rank, summarize } from "../scripts/refresh-rankings.mjs"
 
 test("median resists spikes and handles even windows", () => {
   assert.equal(median([1, 3, 1000]), 3)
@@ -39,4 +39,18 @@ test("deduplicate and rank known scores ahead of missing scores", () => {
     ["C", { medianDailyViews: 10 }],
   ])
   assert.deepEqual(rank(["A", "B", "C", "C"], scores).map((p) => p.page), ["C", "B", "A"])
+})
+
+test("progress includes cached scores but estimates from new requests", () => {
+  const line = progressLine({ done: 750, total: 1000, requested: 50, elapsed: 25 })
+  assert.match(line, /75\.00%/)
+  assert.match(line, /750\/1,000/)
+  assert.match(line, /\+50 this run/)
+  assert.match(line, /2\.0 req\/s/)
+  assert.match(line, /ETA 00:02:05/)
+})
+
+test("progress handles startup and complete caches", () => {
+  assert.match(progressLine({ done: 50, total: 100, requested: 0, elapsed: 0 }), /ETA estimating/)
+  assert.match(progressLine({ done: 100, total: 100, requested: 0, elapsed: 0 }), /ETA 00:00:00/)
 })
