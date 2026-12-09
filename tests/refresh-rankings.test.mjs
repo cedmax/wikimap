@@ -14,13 +14,22 @@ test("date window is inclusive and rejects impossible dates", () => {
   assert.throws(() => dateWindow("2025-03-02", "2025-03-01"))
 })
 
-test("incomplete response is unknown, not zero or a partial median", () => {
+test("omitted days are zero only after the project coverage check", () => {
   const window = dateWindow("2025-01-01", "2025-01-02")
   const a = { timestamp: "2025010100", views: 0 }
   const b = { timestamp: "2025010200", views: 10 }
   assert.equal(summarize([a, b], window).medianDailyViews, 5)
   assert.equal(summarize([a], window).medianDailyViews, null)
+  assert.deepEqual(summarize([b], window, true), {
+    observedDays: 1,
+    imputedZeroDays: 1,
+    medianDailyViews: 5,
+    totalObservedViews: 10,
+  })
+  assert.equal(summarize([], window, true).medianDailyViews, null)
+  assert.equal(summarize([a], window, true).medianDailyViews, 0)
   assert.throws(() => summarize([a, a], window))
+  assert.throws(() => summarize([{ ...a, timestamp: "2025010112" }], window))
 })
 
 test("deduplicate and rank known scores ahead of missing scores", () => {
