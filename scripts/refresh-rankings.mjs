@@ -136,6 +136,40 @@ async function fetchScore(page, window, userAgent) {
   return summarize(items ?? [], window, true)
 }
 
+export function progressLine({ done, total, requested, elapsed }) {
+  const fraction = total ? done / total : 1
+  const filled = Math.floor(fraction * 24)
+  const bar = "█".repeat(filled) + "░".repeat(24 - filled)
+  const rate = elapsed > 0 ? requested / elapsed : 0
+  const remaining = total - done
+  const seconds = remaining === 0 ? 0 : rate > 0 ? Math.ceil(remaining / rate) : null
+  const eta = seconds === null
+    ? "estimating"
+    : [Math.floor(seconds / 3600), Math.floor((seconds % 3600) / 60), seconds % 60]
+        .map((part) => String(part).padStart(2, "0")).join(":")
+  const count = (value) => value.toLocaleString("en-GB")
+  return `[${bar}] ${(fraction * 100).toFixed(2)}% | ${count(done)}/${count(total)} | +${count(requested)} this run | ${rate.toFixed(1)} req/s | ETA ${eta}`
+}
+
+function reporter(total) {
+  const tty = process.stderr.isTTY
+  let last = 0
+  let active = false
+  return {
+    update(done, requested, elapsed, force = false) {
+      const now = Date.now()
+      if (!force && (tty ? now - last < 1000 : requested % 100 !== 0)) return
+      const line = progressLine({ done, total, requested, elapsed })
+      process.stderr.write(tty ? "\r\x1b[2K" + line : line + "\n")
+      active = !!tty
+      last = now
+    },
+    finish() {
+      if (active) process.stderr.write("\n")
+    },
+  }
+}
+
 async function main() {
   const [start, end, ...args] = process.argv.slice(2)
   const window = dateWindow(start ?? "", end ?? "")
@@ -164,7 +198,8 @@ async function main() {
     [...files.values()].flatMap((list) => list.people),
   ))].sort()
   const scores = new Map()
-  let requested = 0
+  const pending = []
+  console.error("Checking cached scores...")
   for (const page of pages) {
     const path = join(cache, createHash("sha256").update(page).digest("hex") + ".json")
     let entry
@@ -176,15 +211,27 @@ async function main() {
     if (entry) {
       if (entry.page !== page) throw Error("Cache title mismatch")
       scores.set(page, entry.score)
-      continue
+    } else pending.push({ page, path })
+  }
+  console.error(`Resuming with ${scores.size.toLocaleString("en-GB")} cached scores.`)
+  const progress = reporter(pages.length)
+  let requested = 0
+  const started = performance.now()
+  const elapsed = () => (performance.now() - started) / 1000
+  progress.update(scores.size, requested, elapsed(), true)
+  try {
+    for (const { page, path } of pending) {
+      if (requested >= limit) break
+      const score = await fetchScore(page, window, userAgent)
+      await save(path, { page, score })
+      scores.set(page, score)
+      requested++
+      progress.update(scores.size, requested, elapsed())
+      await sleep(150)
     }
-    if (requested >= limit) continue
-    const score = await fetchScore(page, window, userAgent)
-    await save(path, { page, score })
-    scores.set(page, score)
-    requested++
-    if (requested % 100 === 0) console.log("Requests this run:", requested)
-    await sleep(150)
+    progress.update(scores.size, requested, elapsed(), true)
+  } finally {
+    progress.finish()
   }
   const complete = scores.size === pages.length
   const metadata = {
