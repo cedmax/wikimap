@@ -29,13 +29,17 @@ export function median(values) {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2
 }
 
-export function summarize(items, window) {
+export function summarize(items, window, projectComplete = false) {
+  const expected = new Set(
+    Array.from({ length: window.days }, (_, i) =>
+      new Date(Date.parse(window.start + "T00:00:00Z") + i * day)
+        .toISOString().slice(0, 10).replaceAll("-", "") + "00",
+    ),
+  )
   const dates = new Set()
   for (const item of items) {
     if (
-      !/^\d{10}$/.test(item.timestamp) ||
-      item.timestamp < window.start.replaceAll("-", "") + "00" ||
-      item.timestamp > window.end.replaceAll("-", "") + "00" ||
+      !expected.has(item.timestamp) ||
       dates.has(item.timestamp) ||
       !Number.isSafeInteger(item.views) ||
       item.views < 0
@@ -44,9 +48,15 @@ export function summarize(items, window) {
     dates.add(item.timestamp)
   }
   const values = items.map((item) => item.views)
+  const missingDays = window.days - values.length
+  const imputedZeroDays = projectComplete && values.length ? missingDays : 0
   return {
     observedDays: values.length,
-    medianDailyViews: values.length === window.days ? median(values) : null,
+    imputedZeroDays,
+    medianDailyViews:
+      values.length && values.length + imputedZeroDays === window.days
+        ? median([...values, ...Array(imputedZeroDays).fill(0)])
+        : null,
     totalObservedViews: values.reduce((a, b) => a + b, 0),
   }
 }
@@ -68,13 +78,11 @@ async function save(path, data) {
   await rename(path + ".tmp", path)
 }
 
-async function fetchScore(page, window, userAgent) {
-  const article = encodeURIComponent(page.replaceAll(" ", "_"))
-  const start = window.start.replaceAll("-", "") + "00"
-  const end = window.end.replaceAll("-", "") + "00"
-  const url =
-    "https://wikimedia.org/api/rest_v1/metrics/pageviews/per-article/" +
-    "it.wikipedia/all-access/user/" + article + "/daily/" + start + "/" + end
+const endpoint = "https://wikimedia.org/api/rest_v1/metrics/pageviews/"
+const range = (window) =>
+  window.start.replaceAll("-", "") + "00/" + window.end.replaceAll("-", "") + "00"
+
+async function fetchSeries(url, userAgent) {
   for (let attempt = 0; attempt < 5; attempt++) {
     let response
     try {
@@ -87,16 +95,15 @@ async function fetchScore(page, window, userAgent) {
       await sleep(1000 * 2 ** attempt)
       continue
     }
-    if (response.status === 404)
-      return { observedDays: 0, medianDailyViews: null, totalObservedViews: 0 }
+    if (response.status === 404) return null
     if (response.ok) {
       const data = await response.json()
       if (!Array.isArray(data.items)) throw Error("Missing pageview items")
-      return summarize(data.items, window)
+      return data.items
     }
     if (response.status !== 429 && response.status < 500)
-      throw Error("Wikimedia HTTP " + response.status + ": " + page)
-    if (attempt === 4) throw Error("Wikimedia retries exhausted: " + page)
+      throw Error("Wikimedia HTTP " + response.status + ": " + url)
+    if (attempt === 4) throw Error("Wikimedia retries exhausted: " + url)
     const retry = response.headers.get("Retry-After")
     const delay = retry
       ? /^\d+$/.test(retry)
@@ -105,6 +112,28 @@ async function fetchScore(page, window, userAgent) {
       : 0
     await sleep(Math.max(1000 * 2 ** attempt, delay || 0))
   }
+}
+
+async function checkProjectCoverage(window, userAgent) {
+  const items = await fetchSeries(
+    endpoint + "aggregate/it.wikipedia/all-access/user/daily/" + range(window),
+    userAgent,
+  )
+  if (
+    !items ||
+    summarize(items, window).observedDays !== window.days ||
+    items.some((item) => item.views === 0)
+  )
+    throw Error("Incomplete project-wide pageviews; choose a verified date window")
+}
+
+async function fetchScore(page, window, userAgent) {
+  const article = encodeURIComponent(page.replaceAll(" ", "_"))
+  const items = await fetchSeries(
+    endpoint + "per-article/it.wikipedia/all-access/user/" + article + "/daily/" + range(window),
+    userAgent,
+  )
+  return summarize(items ?? [], window, true)
 }
 
 async function main() {
@@ -117,7 +146,8 @@ async function main() {
   const userAgent = process.env.WIKIMAP_USER_AGENT
   if (!userAgent) throw Error("Set WIKIMAP_USER_AGENT with a project name and contact")
   const target = join(root, "snapshots", "historical-candidates-" + start + "_" + end)
-  const cache = join(target, "cache")
+  const cache = join(target, "cache", "v2")
+  await checkProjectCoverage(window, userAgent)
   await mkdir(cache, { recursive: true })
   const modes = {}
   for (const [mode, folder] of [["related", "data"], ["born", "data-born"]]) {
@@ -158,10 +188,15 @@ async function main() {
   }
   const complete = scores.size === pages.length
   const metadata = {
-    schemaVersion: 1,
+    schemaVersion: 2,
     candidateSource: "2019 historical Wikipedia category lists",
     source: "Wikimedia Italian Wikipedia daily all-access user pageviews",
-    metric: "Median daily pageviews for complete observed windows only",
+    metric: "Median daily pageviews, omitted days treated as zero after project coverage check",
+    projectCoverageDays: window.days,
+    missingDayPolicy: "Imputed zeros are an assumption; empty series remain unscored",
+    ranked: [...scores.values()].filter((score) => score.medianDailyViews !== null).length,
+    noData: [...scores.values()].filter((score) => score.observedDays === 0).length,
+    withImputedDays: [...scores.values()].filter((score) => score.imputedZeroDays > 0).length,
     window,
     candidates: pages.length,
     scored: scores.size,
